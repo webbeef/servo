@@ -42,6 +42,11 @@
 //! [`winit_minimal`]: https://github.com/servo/servo/blob/main/components/servo/examples/winit_minimal.rs
 
 mod clipboard_delegate;
+// Compiled on all of `unix` — every libc item it uses outside its own `target_os = "linux"` blocks
+// is POSIX. Which unix targets can actually host a fork server is decided at runtime by
+// `servo_constellation::platform_supports_fork_server`, so that policy lives in exactly one place.
+#[cfg(all(feature = "multiprocess", unix))]
+mod fork_server;
 #[cfg(feature = "gamepad")]
 mod gamepad_delegate;
 mod geolocation_delegate;
@@ -107,6 +112,8 @@ pub use webrender_api::units::{
 };
 
 pub use crate::clipboard_delegate::{ClipboardDelegate, StringRequest};
+#[cfg(all(feature = "multiprocess", unix))]
+pub use crate::fork_server::run_fork_server;
 #[cfg(feature = "gamepad")]
 pub use crate::gamepad_delegate::{
     GamepadDelegate, GamepadHapticEffectRequest, GamepadHapticEffectRequestType,
@@ -136,6 +143,15 @@ pub mod webxr {
     #[cfg(target_os = "windows")]
     pub use webxr::openxr::{AppInfo as OpenXrAppInfo, OpenXrDiscovery};
     pub use webxr::{Discovery, MainThreadRegistry, WebXrRegistry};
+}
+
+/// Fork server entry point on configurations that have no fork server compiled in.
+///
+/// The literal negation of the `mod fork_server` gate, so that `run_fork_server` exists
+/// unconditionally and callers such as servoshell's argument handling need no `#[cfg]` of their own.
+#[cfg(not(all(feature = "multiprocess", unix)))]
+pub fn run_fork_server(_bootstrap_token: String) {
+    log::error!("This build has no fork server support.");
 }
 
 // TODO: The protocol handler interface needs to be cleaned and simplified.

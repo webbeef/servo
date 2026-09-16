@@ -156,22 +156,19 @@ impl EventLoop {
         let (lifeline_sender, lifeline_receiver) =
             servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
 
-        let process = crate::sandboxing::spawn_multiprocess(
-            crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
-                initial_script_state,
-                constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
-                lifeline_sender,
-                opts: (*opts::get()).clone(),
-                prefs: Box::new(prefs::get().clone()),
-                broken_image_icon_data: constellation.broken_image_icon_data.clone(),
-            }),
-        )?;
+        let content = crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
+            initial_script_state,
+            constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
+            bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
+            lifeline_sender,
+            opts: (*opts::get()).clone(),
+            prefs: Box::new(prefs::get().clone()),
+            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+        });
 
-        let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
         constellation
             .process_manager
-            .add(crossbeam_receiver, process);
+            .spawn(content, lifeline_receiver.route_preserving_errors())?;
 
         Ok(Self {
             script_chan,

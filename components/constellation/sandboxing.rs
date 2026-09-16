@@ -143,6 +143,26 @@ pub fn content_process_sandbox_profile() {
     process::exit(1);
 }
 
+/// Try to create the content process by asking the fork server, returning `None` if that was not
+/// possible so the caller can fall back to launching a process itself.
+///
+/// Whether a fork server may be used at all — platform support, and the fact that it cannot
+/// produce a sandboxed process — is decided once at startup in `ForkServerClient::maybe_spawn`, so
+/// a `Some` fork server here is already known to be usable.
+#[cfg(not(target_os = "ios"))]
+fn try_fork_server(
+    fork_server: Option<&crate::fork_server::ForkServerClient>,
+    token: &str,
+) -> Option<crate::process_manager::Process> {
+    match fork_server?.request_fork(token.to_owned()) {
+        Ok(pid) => Some(crate::process_manager::Process::forked(pid)),
+        Err(error) => {
+            log::warn!("Falling back to launching a content process directly: {error}");
+            None
+        },
+    }
+}
+
 #[cfg(any(
     target_os = "windows",
     target_os = "android",
@@ -154,6 +174,7 @@ pub fn content_process_sandbox_profile() {
 ))]
 pub fn spawn_multiprocess(
     content: UnprivilegedContent,
+    fork_server: Option<&crate::fork_server::ForkServerClient>,
 ) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
     use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
     // Note that this function can panic, due to process creation,
@@ -162,19 +183,23 @@ pub fn spawn_multiprocess(
     let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
         .expect("Failed to create IPC one-shot server.");
 
-    let path_to_self = env::current_exe().expect("Failed to get current executor.");
-    let mut child_process = process::Command::new(path_to_self);
-    setup_common(&mut child_process, token);
+    let process = try_fork_server(fork_server, &token).unwrap_or_else(|| {
+        let path_to_self = env::current_exe().expect("Failed to get current executor.");
+        let mut child_process = process::Command::new(path_to_self);
+        setup_common(&mut child_process, "--content-process", token);
 
-    #[allow(clippy::zombie_processes)]
-    let child = child_process
-        .spawn()
-        .expect("Failed to start unsandboxed child process!");
+        #[allow(clippy::zombie_processes)]
+        let child = child_process
+            .spawn()
+            .expect("Failed to start unsandboxed child process!");
+
+        crate::process_manager::Process::unsandboxed(child)
+    });
 
     let (_receiver, sender) = server.accept().expect("Server failed to accept.");
     sender.send(content)?;
 
-    Ok(crate::process_manager::Process::Unsandboxed(child))
+    Ok(process)
 }
 
 #[cfg(all(
@@ -189,6 +214,7 @@ pub fn spawn_multiprocess(
 ))]
 pub fn spawn_multiprocess(
     content: UnprivilegedContent,
+    fork_server: Option<&crate::fork_server::ForkServerClient>,
 ) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
     use gaol::sandbox::{self, Sandbox, SandboxMethods};
     use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
@@ -219,13 +245,15 @@ pub fn spawn_multiprocess(
     let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
         .expect("Failed to create IPC one-shot server.");
 
-    // If there is a sandbox, use the `gaol` API to create the child process.
-    let process = if content.opts().sandbox {
+    let process = if let Some(process) = try_fork_server(fork_server, &token) {
+        process
+    } else if content.opts().sandbox {
+        // If there is a sandbox, use the `gaol` API to create the child process.
         let mut command = sandbox::Command::me().expect("Failed to get current sandbox.");
-        setup_common(&mut command, token);
+        setup_common(&mut command, "--content-process", token);
 
         let profile = content_process_sandbox_profile();
-        crate::process_manager::Process::Sandboxed(
+        crate::process_manager::Process::sandboxed(
             Sandbox::new(profile)
                 .start(&mut command)
                 .expect("Failed to start sandboxed child process!")
@@ -234,9 +262,9 @@ pub fn spawn_multiprocess(
     } else {
         let path_to_self = env::current_exe().expect("Failed to get current executor.");
         let mut child_process = process::Command::new(path_to_self);
-        setup_common(&mut child_process, token);
+        setup_common(&mut child_process, "--content-process", token);
 
-        crate::process_manager::Process::Unsandboxed(
+        crate::process_manager::Process::unsandboxed(
             child_process
                 .spawn()
                 .expect("Failed to start unsandboxed child process!"),
@@ -250,13 +278,25 @@ pub fn spawn_multiprocess(
 }
 
 #[cfg(target_os = "ios")]
-pub fn spawn_multiprocess(_content: UnprivilegedContent) -> Result<Process, Error> {
+pub fn spawn_multiprocess(
+    _content: UnprivilegedContent,
+    _fork_server: Option<&crate::fork_server::ForkServerClient>,
+) -> Result<Process, Error> {
     log::error!("Multiprocess is not supported on iOS.");
     process::exit(1);
 }
 
-fn setup_common<C: CommandMethods>(command: &mut C, token: String) {
-    C::arg(command, "--content-process");
+/// Configure a command that re-execs the Servo binary as a helper process.
+///
+/// `flag` is `--content-process` or `--fork-server`; `token` is the name of the
+/// `IpcOneShotServer` the new process should connect back to.
+///
+/// The forwarded variables matter more than they look for the fork server: forked content
+/// processes inherit its environment, so the fork server is the only place they can still be
+/// injected. Anything added here must therefore be added for both kinds of process, which is
+/// why they share one function.
+pub(crate) fn setup_common<C: CommandMethods>(command: &mut C, flag: &str, token: String) {
+    C::arg(command, flag);
     C::arg(command, token);
 
     if let Ok(value) = env::var("RUST_BACKTRACE") {
@@ -269,7 +309,7 @@ fn setup_common<C: CommandMethods>(command: &mut C, token: String) {
 }
 
 /// A trait to unify commands launched as multiprocess with or without a sandbox.
-trait CommandMethods {
+pub(crate) trait CommandMethods {
     /// A command line argument.
     fn arg<T>(&mut self, arg: T)
     where

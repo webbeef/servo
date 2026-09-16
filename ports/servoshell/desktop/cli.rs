@@ -29,6 +29,9 @@ pub fn main() {
         ArgumentParsingResult::ContentProcess(token) => {
             return servo::run_content_process(token);
         },
+        ArgumentParsingResult::ForkServer(token) => {
+            return servo::run_fork_server(token);
+        },
         ArgumentParsingResult::ChromeProcess(opts, preferences, servoshell_preferences) => {
             (opts, preferences, servoshell_preferences)
         },

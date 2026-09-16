@@ -237,6 +237,7 @@ pub fn read_prefs_map(txt: &str) -> HashMap<String, PrefValue> {
 pub(crate) enum ArgumentParsingResult {
     ChromeProcess(Opts, Preferences, ServoShellPreferences),
     ContentProcess(String),
+    ForkServer(String),
     Exit,
     ErrorParsing,
 }
@@ -438,6 +439,12 @@ struct CmdArgs {
     // Use ipc_channel in singleprocess mode.
     #[bpaf(short('I'), long("force-ipc"))]
     force_ipc: bool,
+
+    ///
+    ///  Run as a fork server, pre-initializing content process state and connecting to the
+    ///  given pipe. Only used internally, by the constellation.
+    #[bpaf(argument("servo-ipc-channel.abcdefg"))]
+    fork_server: Option<String>,
 
     /// Exit on thread failure instead of displaying about:failure.
     #[bpaf(short('f'), long)]
@@ -679,6 +686,11 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
     // If this is the content process, we'll receive the real options over IPC. So fill in some dummy options for now.
     if let Some(content_process) = cmd_args.content_process {
         return ArgumentParsingResult::ContentProcess(content_process);
+    }
+
+    // Likewise for the fork server: it receives its options over IPC from the constellation.
+    if let Some(fork_server) = cmd_args.fork_server {
+        return ArgumentParsingResult::ForkServer(fork_server);
     }
 
     let config_dir = cmd_args

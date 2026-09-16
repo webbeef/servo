@@ -2679,10 +2679,12 @@ where
                     let content =
                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
 
-                    if let Ok(process) = content.spawn_multiprocess() {
-                        let crossbeam_receiver = receiver.route_preserving_errors();
-                        self.process_manager.add(crossbeam_receiver, process);
-                    } else {
+                    let lifeline = receiver.route_preserving_errors();
+                    if self
+                        .process_manager
+                        .spawn(crate::UnprivilegedContent::ServiceWorker(content), lifeline)
+                        .is_err()
+                    {
                         return warn!("Failed to spawn process for SW manager.");
                     }
                 } else {

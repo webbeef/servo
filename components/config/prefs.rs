@@ -397,6 +397,16 @@ pub struct Preferences {
     pub network_use_webpki_roots: bool,
     /// The maximum content size we will forward for preallocation, defaults to 5MB
     pub network_max_content_length: u64,
+    /// Experimental option. In multiprocess mode, launch a fork server that pre-initializes
+    /// content-process state once and `fork()`s each content process from it, so that state is
+    /// shared copy-on-write instead of being rebuilt per process.
+    ///
+    /// Only supported on Linux and the BSDs, and ignored when `--sandbox` is in use. Note that
+    /// enabling this means all content processes share the fork server's address-space layout,
+    /// weakening ASLR between them — the same trade-off Firefox's `dom.ipc.forkserver.enable`
+    /// makes. Read once at startup; changing it later has no effect.
+    #[doc(hidden)]
+    pub perf_fork_server_enabled: bool,
     /// Experimental option. If enabled servo will attempt to optimize thread placement
     /// and/or priority of critical servo threads to optimize performance.
     #[doc(hidden)]
@@ -616,6 +626,7 @@ impl Preferences {
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
             network_max_content_length: 5 * 1024 * 1024,
+            perf_fork_server_enabled: false,
             perf_thread_boost_enabled: true,
             session_history_max_length: 20,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],

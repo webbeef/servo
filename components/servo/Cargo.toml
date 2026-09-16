@@ -219,6 +219,10 @@ webxr = { workspace = true, optional = true, features = ["glwindow", "headless"]
 [target.'cfg(all(not(target_os = "windows"), not(target_os = "ios"), not(target_os = "android"), not(target_env = "ohos"), not(target_arch = "arm"), not(target_arch = "aarch64"), not(target_arch="riscv32"), not(target_arch="riscv64")))'.dependencies]
 gaol = { workspace = true }
 
+# For the fork server (fork_server.rs), which is compiled on all of unix.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 webxr = { workspace = true, optional = true, features = ["glwindow", "headless", "openxr-api"] }
 

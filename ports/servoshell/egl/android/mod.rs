@@ -174,7 +174,8 @@ pub extern "C" fn Java_org_servo_servoview_JNIServo_init<'local>(
 
         let (opts, mut preferences, servoshell_preferences) =
             match parse_command_line_arguments(args.as_slice()) {
-                ArgumentParsingResult::ContentProcess(..) => {
+                ArgumentParsingResult::ContentProcess(..) |
+                ArgumentParsingResult::ForkServer(..) => {
                     unreachable!("Android does not have support for multiprocess yet.")
                 },
                 ArgumentParsingResult::ChromeProcess(opts, preferences, servoshell_preferences) => {

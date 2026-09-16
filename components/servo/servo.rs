@@ -53,6 +53,8 @@ use script::JSEngineSetup;
 #[cfg(feature = "multiprocess")]
 use script::ServiceWorkerManager;
 #[cfg(feature = "multiprocess")]
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "multiprocess")]
 use servo_background_hang_monitor::HangMonitorRegister;
 use servo_base::generic_channel::{GenericCallback, GenericSender, RoutedReceiver, SendError};
 pub use servo_base::id::WebViewId;
@@ -1430,28 +1432,68 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
     log::set_max_level(filter);
 }
 
-/// Content process entry point.
+/// Set up the process-global state a content process needs before it can host any content, and
+/// return the [`JSEngineSetup`] guard that has to outlive the content.
+///
+/// This is deliberately separable from the content itself so that a fork server can perform it
+/// once, before forking, and have every content process it creates inherit the result
+/// copy-on-write. See `fork-server-proposal.md`.
+///
+/// Must run exactly once per process. Both [`opts::initialize_options`] and the WebIDL binding
+/// statics initialized by [`script::init`] panic if initialized a second time, so a process that
+/// inherited this state from a fork server must *not* call this. Dropping the returned guard calls
+/// `JS_ShutDown()`, so it must be handed to whoever runs the content rather than dropped here.
 #[cfg(feature = "multiprocess")]
-pub fn run_content_process(token: String) {
-    let (unprivileged_content_sender, unprivileged_content_receiver) =
-        ipc::channel::<UnprivilegedContent>().unwrap();
-    let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =
-        IpcSender::connect(token).unwrap();
-    connection_bootstrap
-        .send(unprivileged_content_sender)
-        .unwrap();
-
-    let unprivileged_content = unprivileged_content_receiver.recv().unwrap();
-    opts::initialize_options(unprivileged_content.opts());
-    prefs::set(unprivileged_content.prefs().clone());
+pub(crate) fn content_process_preinit(opts: Opts, prefs: Preferences) -> JSEngineSetup {
+    opts::initialize_options(opts);
+    prefs::set(prefs);
 
     // Enter the sandbox if necessary.
     if opts::get().sandbox {
         create_sandbox();
     }
 
-    let _js_engine_setup = script::init();
+    // Note that `script::init` reads `js_disable_jit`, so it has to follow `prefs::set`.
+    script::init()
+}
 
+/// Connect back to the constellation over the one-shot server named by `token` and receive the
+/// payload it is holding for us.
+///
+/// The token is just a name — a filesystem socket path on Unix — so it can be handed to a
+/// process that was forked rather than exec'd, with no file descriptor inheritance. Used both for
+/// a content process's [`UnprivilegedContent`] and for a fork server's bootstrap message.
+#[cfg(feature = "multiprocess")]
+pub(crate) fn connect_and_receive<T>(token: String) -> Result<T, ipc_channel::IpcError>
+where
+    T: Serialize + for<'de> Deserialize<'de>,
+{
+    let (sender, receiver) = ipc::channel::<T>()?;
+    let connection_bootstrap: IpcSender<IpcSender<T>> = IpcSender::connect(token)?;
+    connection_bootstrap.send(sender)?;
+
+    receiver.recv()
+}
+
+/// Content process entry point.
+#[cfg(feature = "multiprocess")]
+pub fn run_content_process(token: String) {
+    let unprivileged_content: UnprivilegedContent =
+        connect_and_receive(token).expect("Failed to receive content process configuration.");
+    let init = content_process_preinit(
+        unprivileged_content.opts(),
+        unprivileged_content.prefs().clone(),
+    );
+    run_content_process_with(init, unprivileged_content);
+}
+
+/// Run a content process whose process-global state has already been initialized, either by
+/// [`content_process_preinit`] in this process or by a fork server before it forked us.
+#[cfg(feature = "multiprocess")]
+pub(crate) fn run_content_process_with(
+    _js_engine_setup: JSEngineSetup,
+    unprivileged_content: UnprivilegedContent,
+) {
     match unprivileged_content {
         UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
             media_platform::init();

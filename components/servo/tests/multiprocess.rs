@@ -14,7 +14,7 @@ mod common;
 use std::rc::Rc;
 
 use common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
-use servo::{JSValue, WebViewBuilder, run_content_process};
+use servo::{JSValue, WebViewBuilder, run_content_process, run_fork_server};
 use servo_config::{opts, prefs};
 
 fn test_multiprocess_preference_observer() {
@@ -44,21 +44,26 @@ fn test_multiprocess_preference_observer() {
     assert!(matches!(result, Ok(JSValue::Object(..))));
 }
 
-fn main() {
-    let mut token = None;
-    let mut take_next = false;
-    for arg in std::env::args() {
-        if take_next {
-            token = Some(arg);
-            break;
-        }
-        if arg == "--content-process" {
-            take_next = true;
+/// The value of the command line argument following `flag`, if `flag` was passed.
+fn argument_after(flag: &str) -> Option<String> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == flag {
+            return args.next();
         }
     }
+    None
+}
 
-    if let Some(token) = token {
+fn main() {
+    // This test binary is its own content process (and, if the fork server is enabled, its own
+    // fork server), because the constellation launches `current_exe()`. Handle both roles before
+    // falling through to the test harness.
+    if let Some(token) = argument_after("--content-process") {
         return run_content_process(token);
+    }
+    if let Some(token) = argument_after("--fork-server") {
+        return run_fork_server(token);
     }
 
     // See nextest custom test harness requirements:

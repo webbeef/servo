@@ -1481,17 +1481,30 @@ class CGArgumentConverter(CGThing):
         assert not argument.defaultValue or argument.optional
 
         if borrowedStrings and argument.type.isDOMString():
-            assert not (
-                argument.type.nullable()
-                or argument.type.legacyNullToEmptyString
-                or argument.optional
-                or argument.variadic
-            ), f"Borrowed strings are only supported for required DOMString arguments: {argument.location}"
+            assert not (argument.type.legacyNullToEmptyString or argument.optional or argument.variadic), (
+                f"Borrowed strings are only supported for required DOMString arguments: {argument.location}"
+            )
             # The string is rooted on the stack for the duration of the call.
             arg = f"arg{index}"
-            self.converter = CGGeneric(f"""
+            val = f"HandleValue::from_raw({args}.get({index}))"
+            if argument.type.nullable():
+                # As for `Option<DOMString>`, null and undefined become `None`.
+                self.converter = CGGeneric(f"""
+rooted!(&in(cx) let mut {arg}_string = ptr::null_mut::<js::jsapi::JSString>());
+let {arg} = if {val}.get().is_null_or_undefined() {{
+    None
+}} else {{
+    {arg}_string.set(unsafe {{ js::rust::ToString(cx, {val}) }});
+    if {arg}_string.is_null() {{
+        return false;
+    }}
+    Some(BorrowedDOMString::from_js_string({arg}_string.handle()))
+}};
+""")
+            else:
+                self.converter = CGGeneric(f"""
 rooted!(&in(cx) let {arg}_string = unsafe {{
-    js::rust::ToString(cx, HandleValue::from_raw({args}.get({index})))
+    js::rust::ToString(cx, {val})
 }});
 if {arg}_string.is_null() {{
     return false;
@@ -9158,7 +9171,7 @@ def argument_type(
     borrowedString: bool = False,
 ) -> str:
     if borrowedString and ty.isDOMString():
-        return "BorrowedDOMString<'_>"
+        return "Option<BorrowedDOMString<'_>>" if ty.nullable() else "BorrowedDOMString<'_>"
 
     info = getJSToNativeConversionInfo(ty, descriptorProvider, isArgument=True, isAutoRooted=type_needs_auto_root(ty))
     declType = info.declType

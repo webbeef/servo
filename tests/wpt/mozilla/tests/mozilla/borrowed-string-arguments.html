@@ -85,4 +85,191 @@ test(() => {
   assertThrows(RangeError, { toString() { throw new RangeError("toString"); } },
                "an object whose toString() throws");
 }, "Exceptions of toString() are propagated");
+
+// The attribute methods also borrow their name arguments, and compare them with the names of the
+// attributes as strings.
+const element = document.createElement("div");
+const names = {
+  ascii: "data-item",
+  latin1: "data-é",
+  // The Latin-1 bytes of "data-Ã©" are the UTF-8 bytes of "data-é".
+  latin1LikeUtf8: "data-Ã©",
+  twoByte: "data-日本",
+};
+for (const [value, name] of Object.entries(names)) {
+  element.setAttribute(name, value);
+}
+element.setAttributeNS("https://example.com/ns", "ns:local", "namespaced");
+
+function assertAttribute(name, value, description) {
+  assert_equals(element.getAttribute(name), value, `getAttribute() with ${description}`);
+  assert_equals(element.hasAttribute(name), value !== null, `hasAttribute() with ${description}`);
+}
+
+function assertAttributeNS(namespace, localName, value, description) {
+  assert_equals(element.getAttributeNS(namespace, localName), value,
+                `getAttributeNS() with ${description}`);
+  assert_equals(element.hasAttributeNS(namespace, localName), value !== null,
+                `hasAttributeNS() with ${description}`);
+}
+
+test(() => {
+  for (const [value, name] of Object.entries(names)) {
+    assertAttribute(name, value, `a name of type ${value}`);
+    assertAttributeNS(null, name, value, `a local name of type ${value}`);
+  }
+  assertAttribute("data-other", null, "a missing name");
+}, "Attribute names of each encoding");
+
+test(() => {
+  assertAttribute("DATA-ITEM", "ascii", "an uppercase name of an HTML element");
+  // Only ASCII letters are lowercased.
+  assertAttribute("DATA-É", null, "a non-ASCII uppercase name");
+  assertAttributeNS(null, "DATA-ITEM", null, "an uppercase local name");
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 1 1");
+  assert_equals(svg.getAttribute("viewBox"), "0 0 1 1", "getAttribute() of an SVG element");
+  assert_equals(svg.getAttribute("viewbox"), null,
+                "getAttribute() doesn't lowercase the names of an SVG element");
+  assert_false(svg.hasAttribute("VIEWBOX"),
+               "hasAttribute() doesn't lowercase the names of an SVG element");
+}, "Attribute names are lowercased for HTML elements of HTML documents");
+
+test(() => {
+  assertAttributeNS(undefined, "data-item", "ascii", "an undefined namespace");
+  assertAttributeNS("", "data-item", "ascii", "an empty namespace");
+  assertAttributeNS("https://example.com/ns", "local", "namespaced", "a namespace");
+  assertAttributeNS("https://example.com/ns", "ns:local", null, "a qualified name");
+  assertAttributeNS(null, "local", null, "a missing namespace");
+  assertAttributeNS({ toString() { return "https://example.com/ns"; } }, "local", "namespaced",
+                    "a namespace object");
+}, "Nullable namespaces are converted like other nullable strings");
+
+test(() => {
+  assertAttribute({ toString() { return "data-item"; } }, "ascii", "an object");
+  for (const call of [
+    name => element.getAttribute(name),
+    name => element.hasAttribute(name),
+    name => element.getAttributeNS(null, name),
+    name => element.getAttributeNS(name, "local"),
+    name => element.toggleAttribute(name),
+    name => element.setAttribute(name, ""),
+    name => element.removeAttribute(name),
+    name => element.setAttributeNS(null, name, ""),
+    name => element.setAttributeNS(name, "ns:local", ""),
+    name => element.removeAttributeNS(null, name),
+    name => element.removeAttributeNS(name, "local"),
+  ]) {
+    assert_throws_js(TypeError, () => call(Symbol("data-item")), `${call} with a symbol`);
+    assert_throws_js(RangeError, () => call({ toString() { throw new RangeError("toString"); } }),
+                     `${call} with an object whose toString() throws`);
+  }
+}, "Attribute methods convert objects and symbols like other DOM methods");
+
+test(() => {
+  const toggled = document.createElement("div");
+  assert_true(toggled.toggleAttribute("DATA-é"), "adds a missing attribute");
+  assert_true(toggled.hasAttribute("data-é"), "the added attribute has a lowercase name");
+  assert_false(toggled.toggleAttribute("data-é"), "removes an existing attribute");
+  assert_false(toggled.hasAttribute("data-é"), "the attribute is removed");
+  assert_true(toggled.toggleAttribute("data-日本", true), "forces a two-byte name");
+  assert_equals(toggled.getAttribute("data-日本"), "", "the forced attribute is empty");
+  assert_throws_dom("InvalidCharacterError", () => toggled.toggleAttribute("data item"),
+                    "rejects an invalid name");
+}, "toggleAttribute() with borrowed names");
+
+test(() => {
+  const target = document.createElement("div");
+  for (const [value, name] of Object.entries(names)) {
+    target.setAttribute(name, value);
+    assert_equals(target.getAttribute(name), value, `setAttribute() with a name of type ${value}`);
+    target.removeAttribute(name);
+    assert_false(target.hasAttribute(name), `removeAttribute() with a name of type ${value}`);
+  }
+
+  target.setAttribute("DATA-ITEM", "value");
+  assert_array_equals(target.getAttributeNames(), ["data-item"],
+                      "setAttribute() lowercases the names of an HTML element");
+  target.removeAttribute("DATA-ITEM");
+  assert_false(target.hasAttribute("data-item"),
+               "removeAttribute() lowercases the names of an HTML element");
+  target.removeAttribute("data-missing");
+  assert_array_equals(target.getAttributeNames(), [], "removing a missing attribute does nothing");
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 1 1");
+  svg.removeAttribute("viewbox");
+  assert_array_equals(svg.getAttributeNames(), ["viewBox"],
+                      "removeAttribute() doesn't lowercase the names of an SVG element");
+}, "setAttribute() and removeAttribute() with borrowed names");
+
+test(() => {
+  const target = document.createElement("div");
+  target.setAttribute({ toString() { return "data-item"; } }, "value");
+  assert_equals(target.getAttribute("data-item"), "value", "setAttribute() with an object");
+  target.removeAttribute({ toString() { return "data-item"; } });
+  assert_false(target.hasAttribute("data-item"), "removeAttribute() with an object");
+
+  // The name is converted before the value.
+  let valueConverted = false;
+  assert_throws_js(RangeError, () => target.setAttribute(
+    { toString() { throw new RangeError("name"); } },
+    { toString() { valueConverted = true; return "value"; } }));
+  assert_false(valueConverted, "the value isn't converted after the name throws");
+  assert_throws_js(RangeError, () => target.setAttribute(
+    "data-item", { toString() { throw new RangeError("value"); } }));
+  assert_false(target.hasAttribute("data-item"), "no attribute is set when the value throws");
+}, "setAttribute() and removeAttribute() convert their arguments like other DOM methods");
+
+test(() => {
+  const namespace = "https://example.com/ns";
+  const target = document.createElement("div");
+  for (const [value, name] of Object.entries(names)) {
+    target.setAttributeNS(null, name, value);
+    assert_equals(target.getAttributeNS(null, name), value,
+                  `setAttributeNS() with a name of type ${value}`);
+    target.removeAttributeNS(null, name);
+    assert_false(target.hasAttributeNS(null, name),
+                 `removeAttributeNS() with a name of type ${value}`);
+
+    target.setAttributeNS(namespace, "ns:" + name, value);
+    assert_equals(target.getAttributeNS(namespace, name), value,
+                  `setAttributeNS() with a prefixed name of type ${value}`);
+    target.removeAttributeNS(namespace, name);
+    assert_false(target.hasAttributeNS(namespace, name),
+                 `removeAttributeNS() with a namespace and a name of type ${value}`);
+  }
+
+  target.setAttributeNS(undefined, "data-a", "a");
+  assert_equals(target.getAttributeNS(null, "data-a"), "a", "an undefined namespace is null");
+  target.removeAttributeNS("", "data-a");
+  assert_false(target.hasAttributeNS(null, "data-a"), "an empty namespace is null");
+
+  // Unlike setAttribute() and removeAttribute(), these don't lowercase names.
+  target.setAttributeNS(null, "dataB", "b");
+  target.removeAttributeNS(null, "datab");
+  assert_array_equals(target.getAttributeNames(), ["dataB"],
+                      "removeAttributeNS() doesn't lowercase names");
+  target.removeAttributeNS(null, "dataB");
+  assert_array_equals(target.getAttributeNames(), [], "removeAttributeNS() with the exact name");
+}, "setAttributeNS() and removeAttributeNS() with borrowed names");
+
+test(() => {
+  const namespace = { toString() { return "https://example.com/ns"; } };
+  const target = document.createElement("div");
+  target.setAttributeNS(namespace, { toString() { return "ns:local"; } }, "value");
+  assert_equals(target.getAttributeNS("https://example.com/ns", "local"), "value",
+                "setAttributeNS() with objects");
+  target.removeAttributeNS(namespace, { toString() { return "local"; } });
+  assert_false(target.hasAttributeNS("https://example.com/ns", "local"),
+               "removeAttributeNS() with objects");
+
+  // The namespace is converted before the name.
+  let nameConverted = false;
+  assert_throws_js(RangeError, () => target.removeAttributeNS(
+    { toString() { throw new RangeError("namespace"); } },
+    { toString() { nameConverted = true; return "local"; } }));
+  assert_false(nameConverted, "the name isn't converted after the namespace throws");
+}, "setAttributeNS() and removeAttributeNS() convert their arguments like other DOM methods");
 </script>

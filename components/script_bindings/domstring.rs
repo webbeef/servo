@@ -1387,8 +1387,9 @@ macro_rules! match_domstring_ascii {
 /// own, and the string is only converted to a Rust string when needed. The callers of the method
 /// in Rust can borrow a Rust string instead.
 ///
-/// Methods get their `DOMString` arguments as `BorrowedDOMString`s when they are listed in the
-/// `borrowed_strings` of their interface in `Bindings.conf`.
+/// Methods get their `DOMString` arguments as `BorrowedDOMString`s, and their `DOMString?`
+/// arguments as `Option<BorrowedDOMString>`s, when they are listed in the `borrowed_strings` of
+/// their interface in `Bindings.conf`.
 pub struct BorrowedDOMString<'a>(BorrowedDOMStringType<'a>);
 
 enum BorrowedDOMStringType<'a> {

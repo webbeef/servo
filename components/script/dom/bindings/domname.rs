@@ -5,8 +5,9 @@
 //! Functions for validating names as defined in the DOM Standard: <https://dom.spec.whatwg.org/#namespaces>
 
 use html5ever::{LocalName, Namespace, Prefix, ns};
+use js::context::NoGC;
 use script_bindings::error::{Error, Fallible};
-use script_bindings::str::DOMString;
+use script_bindings::str::{BorrowedDOMString, DOMString};
 
 /// <https://infra.spec.whatwg.org/#xml-namespace>
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -123,6 +124,15 @@ pub(crate) fn namespace_from_domstring(url: Option<DOMString>) -> Namespace {
     }
 }
 
+/// Like [`namespace_from_domstring`], for a borrowed string, without making an atom of it: a null
+/// namespace is the empty one.
+pub(crate) fn namespace_str<'a>(
+    url: &'a Option<BorrowedDOMString<'_>>,
+    no_gc: &'a NoGC,
+) -> &'a str {
+    url.as_ref().map_or("", |url| url.as_str(no_gc))
+}
+
 /// Context for [`validate_and_extract`] a namespace and qualified name
 ///
 /// <https://dom.spec.whatwg.org/#validate-and-extract>
@@ -138,15 +148,22 @@ pub(crate) fn validate_and_extract(
     qualified_name: &DOMString,
     context: Context,
 ) -> Fallible<(Namespace, Option<Prefix>, LocalName)> {
-    let qualified_name = String::from(&*qualified_name.str());
-
     // Step 1. If namespace is the empty string, then set it to null.
     let namespace = namespace_from_domstring(namespace);
+    validate_and_extract_str(namespace, &qualified_name.str(), context)
+}
 
+/// Steps 2 to 12 of [`validate_and_extract`], for a namespace that went through step 1 and a
+/// qualified name that is a Rust string.
+pub(crate) fn validate_and_extract_str(
+    namespace: Namespace,
+    qualified_name: &str,
+    context: Context,
+) -> Fallible<(Namespace, Option<Prefix>, LocalName)> {
     // Step 2. Let prefix be null.
     let mut prefix = None;
     // Step 3. Let localName be qualifiedName.
-    let mut local_name = qualified_name.as_str();
+    let mut local_name = qualified_name;
     // Step 4. If qualifiedName contains a U+003A (:):
     if let Some((pre, name)) = qualified_name.split_once(':') {
         // Step 4.1 Set prefix to the part of qualifiedName before the first U+003A (:).

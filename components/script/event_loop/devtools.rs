@@ -45,7 +45,7 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeConstants;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString};
 use crate::dom::bindings::trace::NoTrace;
 use crate::dom::css::cssstylerule::CSSStyleRule;
 use crate::dom::document::AnimationFrameCallback;
@@ -894,7 +894,10 @@ pub(crate) fn handle_modify_attribute(
                 let value = elem.parse_attribute(&ns!(), &name, DOMString::from(string));
                 elem.set_attribute(cx, &name, value);
             },
-            None => elem.RemoveAttribute(cx, DOMString::from(modification.attribute_name)),
+            None => elem.RemoveAttribute(
+                cx,
+                BorrowedDOMString::from(modification.attribute_name.as_str()),
+            ),
         }
     }
 }

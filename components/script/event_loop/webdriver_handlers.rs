@@ -1735,14 +1735,14 @@ pub(crate) fn handle_get_attribute(
         .send(
             get_known_element(documents, pipeline, node_id).map(|element| {
                 if is_boolean_attribute(&name) {
-                    if element.HasAttribute(DOMString::from(name)) {
+                    if element.with_attribute_by_name_str(&name, |_| ()).is_some() {
                         Some(String::from("true"))
                     } else {
                         None
                     }
                 } else {
                     element
-                        .GetAttribute(DOMString::from(name))
+                        .with_attribute_by_name_str(&name, |attribute| attribute.to_dom_string())
                         .map(String::from)
                 }
             }),

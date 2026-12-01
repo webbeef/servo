@@ -1893,6 +1893,33 @@ impl Element {
         LocalName::from(name)
     }
 
+    /// Like [`Self::parsed_name`], for a name that is a Rust string, without making an atom of it.
+    fn parsed_name_str<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        // Checking for uppercase letters first spares rooting the owner document for most names.
+        if name.bytes().any(|byte| byte.is_ascii_uppercase()) &&
+            self.html_element_in_html_document()
+        {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        }
+    }
+
+    /// Steps 1 and 2 of setAttribute() and toggleAttribute(): the attribute name for `name`.
+    fn validated_attribute_name(&self, name: &str) -> Fallible<LocalName> {
+        // Step 1. If qualifiedName is not a valid attribute local name, then throw an
+        // "InvalidCharacterError" DOMException.
+        if !is_valid_attribute_local_name(name) {
+            return Err(Error::InvalidCharacter(Some(
+                "Invalid attribute name".into(),
+            )));
+        }
+
+        // Step 2. If this is in the HTML namespace and its node document is an HTML document,
+        // then set qualifiedName to qualifiedName in ASCII lowercase.
+        Ok(LocalName::from(self.parsed_name_str(name)))
+    }
+
     pub(crate) fn namespace(&self) -> &Namespace {
         &self.namespace
     }
@@ -2391,6 +2418,59 @@ impl Element {
             .map(map_func)
     }
 
+    /// Like [`Self::with_attribute`], for a namespace and a local name that are Rust strings,
+    /// without making atoms of them.
+    pub(crate) fn with_attribute_str<R, F>(
+        &self,
+        namespace: &str,
+        local_name: &str,
+        map_func: F,
+    ) -> Option<R>
+    where
+        F: FnOnce(AttrRef<'_>) -> R,
+    {
+        self.attrs
+            .borrow()
+            .iter()
+            .find(|attribute| {
+                **attribute.local_name() == *local_name && **attribute.namespace() == *namespace
+            })
+            .map(map_func)
+    }
+
+    /// Like [`Self::with_attribute_str`], for the index of the attribute in the attribute list.
+    fn attribute_index_str(&self, namespace: &str, local_name: &str) -> Option<usize> {
+        self.attrs.borrow().iter().position(|attribute| {
+            **attribute.local_name() == *local_name && **attribute.namespace() == *namespace
+        })
+    }
+
+    /// Like [`Self::with_attribute_by_name`], for a qualified name that is a Rust string, which
+    /// this parses like [`Self::parsed_name`] without making an atom of it.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-element-attributes-get-by-name>
+    pub(crate) fn with_attribute_by_name_str<R, F>(&self, name: &str, map_func: F) -> Option<R>
+    where
+        F: FnOnce(AttrRef<'_>) -> R,
+    {
+        let name = self.parsed_name_str(name);
+        self.attrs
+            .borrow()
+            .iter()
+            .find(|attribute| **attribute.name() == *name)
+            .map(map_func)
+    }
+
+    /// Like [`Self::with_attribute_by_name_str`], for the index of the attribute in the attribute
+    /// list.
+    fn attribute_index_by_name_str(&self, name: &str) -> Option<usize> {
+        let name = self.parsed_name_str(name);
+        self.attrs
+            .borrow()
+            .iter()
+            .position(|attribute| **attribute.name() == *name)
+    }
+
     pub(crate) fn attribute_str_ref<'a>(
         &'a self,
         namespace: &Namespace,
@@ -2580,19 +2660,23 @@ impl Element {
         F: Fn(AttrRef<'_>) -> bool,
     {
         let idx = self.attrs.borrow().iter().position(find);
-        idx.map(|idx| {
-            let attr = self.attrs.ensure_dom(cx, idx, self);
+        idx.map(|idx| self.remove_attribute_at(cx, idx))
+    }
 
-            // Step 2. Remove attribute from element’s attribute list.
-            self.will_mutate_attr(cx.no_gc(), AttrRef::Dom(&attr));
-            self.attrs.remove(idx);
-            // Step 3. Set attribute’s element to null.
-            attr.set_owner(cx, None);
-            // Step 4. Handle attribute changes for attribute with element, attribute’s value, and null.
-            self.handle_attribute_changes(cx, AttrRef::Dom(&attr), Some(&attr.value()), None);
+    /// <https://dom.spec.whatwg.org/#concept-element-attributes-remove>, for the attribute at
+    /// `idx` in the attribute list.
+    fn remove_attribute_at(&self, cx: &mut JSContext, idx: usize) -> DomRoot<Attr> {
+        let attr = self.attrs.ensure_dom(cx, idx, self);
 
-            attr
-        })
+        // Step 2. Remove attribute from element’s attribute list.
+        self.will_mutate_attr(cx.no_gc(), AttrRef::Dom(&attr));
+        self.attrs.remove(idx);
+        // Step 3. Set attribute’s element to null.
+        attr.set_owner(cx, None);
+        // Step 4. Handle attribute changes for attribute with element, attribute’s value, and null.
+        self.handle_attribute_changes(cx, AttrRef::Dom(&attr), Some(&attr.value()), None);
+
+        attr
     }
 
     pub(crate) fn has_class(&self, name: &Atom, case_sensitivity: CaseSensitivity) -> bool {
@@ -3396,8 +3480,8 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-getattribute>
-    fn GetAttribute(&self, name: DOMString) -> Option<DOMString> {
-        self.with_attribute_by_name(&self.parsed_name(name), |attribute| {
+    fn GetAttribute(&self, cx: &mut JSContext, name: BorrowedDOMString<'_>) -> Option<DOMString> {
+        self.with_attribute_by_name_str(name.as_str(cx.no_gc()), |attribute| {
             attribute.to_dom_string()
         })
     }
@@ -3405,14 +3489,15 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     /// <https://dom.spec.whatwg.org/#dom-element-getattributens>
     fn GetAttributeNS(
         &self,
-        namespace: Option<DOMString>,
-        local_name: DOMString,
+        cx: &mut JSContext,
+        namespace: Option<BorrowedDOMString<'_>>,
+        local_name: BorrowedDOMString<'_>,
     ) -> Option<DOMString> {
-        self.with_attribute(
-            &namespace_from_domstring(namespace),
-            &LocalName::from(local_name),
-            |attribute| attribute.to_dom_string(),
-        )
+        let no_gc = cx.no_gc();
+        let namespace = domname::namespace_str(&namespace, no_gc);
+        self.with_attribute_str(namespace, local_name.as_str(no_gc), |attribute| {
+            attribute.to_dom_string()
+        })
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-getattributenode>
@@ -3435,19 +3520,11 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn ToggleAttribute(
         &self,
         cx: &mut JSContext,
-        name: DOMString,
+        name: BorrowedDOMString<'_>,
         force: Option<bool>,
     ) -> Fallible<bool> {
-        // Step 1. If qualifiedName is not a valid attribute local name,
-        //      then throw an "InvalidCharacterError" DOMException.
-        if !is_valid_attribute_local_name(&name.str()) {
-            return Err(Error::InvalidCharacter(Some(
-                "Invalid attribute name".into(),
-            )));
-        }
-
-        // Step 2.
-        let name = self.parsed_name(name);
+        // Steps 1 and 2.
+        let name = self.validated_attribute_name(name.as_str(cx.no_gc()))?;
 
         // Step 3.
         match self.with_attribute_by_name(&name, |_| ()) {
@@ -3485,20 +3562,11 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn SetAttribute(
         &self,
         cx: &mut JSContext,
-        name: DOMString,
+        name: BorrowedDOMString<'_>,
         value: TrustedTypeOrString,
     ) -> ErrorResult {
-        // Step 1. If qualifiedName does not match the Name production in XML,
-        // then throw an "InvalidCharacterError" DOMException.
-        if !is_valid_attribute_local_name(&name.str()) {
-            return Err(Error::InvalidCharacter(Some(
-                "Invalid attribute name".into(),
-            )));
-        }
-
-        // Step 2. If this is in the HTML namespace and its node document is an HTML document,
-        // then set qualifiedName to qualifiedName in ASCII lowercase.
-        let name = self.parsed_name(name);
+        // Steps 1 and 2.
+        let name = self.validated_attribute_name(name.as_str(cx.no_gc()))?;
 
         // Step 3. Let verifiedValue be the result of calling get
         // Trusted Types-compliant attribute value with qualifiedName, null,
@@ -3534,13 +3602,23 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn SetAttributeNS(
         &self,
         cx: &mut JSContext,
-        namespace: Option<DOMString>,
-        qualified_name: DOMString,
+        namespace: Option<BorrowedDOMString<'_>>,
+        qualified_name: BorrowedDOMString<'_>,
         value: TrustedTypeOrString,
     ) -> ErrorResult {
         // Step 1. Let namespace, prefix, and localName be the result of passing namespace and qualifiedName to validate and extract.
-        let (namespace, prefix, local_name) =
-            domname::validate_and_extract(namespace, &qualified_name, domname::Context::Element)?;
+        let no_gc = cx.no_gc();
+        let qualified_name = qualified_name.as_str(no_gc);
+        let (namespace, prefix, local_name) = domname::validate_and_extract_str(
+            Namespace::from(domname::namespace_str(&namespace, no_gc)),
+            qualified_name,
+            domname::Context::Element,
+        )?;
+        // Without a prefix, the qualified name is the local name.
+        let qualified_name = match prefix {
+            None => local_name.clone(),
+            Some(_) => LocalName::from(qualified_name),
+        };
         // Step 2. Let verifiedValue be the result of calling get
         // Trusted Types-compliant attribute value with localName, namespace, element, and value. [TRUSTED-TYPES]
         let value = TrustedTypePolicyFactory::get_trusted_types_compliant_attribute_value(
@@ -3558,7 +3636,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             cx,
             local_name,
             value,
-            LocalName::from(qualified_name),
+            qualified_name,
             namespace,
             prefix,
         );
@@ -3580,21 +3658,33 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-removeattribute>
-    fn RemoveAttribute(&self, cx: &mut JSContext, name: DOMString) {
-        let name = self.parsed_name(name);
-        self.remove_attribute_by_name(cx, &name);
+    fn RemoveAttribute(&self, cx: &mut JSContext, name: BorrowedDOMString<'_>) {
+        // <https://dom.spec.whatwg.org/#concept-element-attributes-remove-by-name>
+        // Step 1. Let attr be the result of getting an attribute given qualifiedName and element.
+        let index = self.attribute_index_by_name_str(name.as_str(cx.no_gc()));
+        // Step 2. If attr is non-null, then remove attr.
+        if let Some(index) = index {
+            self.remove_attribute_at(cx, index);
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-removeattributens>
     fn RemoveAttributeNS(
         &self,
         cx: &mut JSContext,
-        namespace: Option<DOMString>,
-        local_name: DOMString,
+        namespace: Option<BorrowedDOMString<'_>>,
+        local_name: BorrowedDOMString<'_>,
     ) {
-        let namespace = namespace_from_domstring(namespace);
-        let local_name = LocalName::from(local_name);
-        self.remove_attribute(cx, &namespace, &local_name);
+        // <https://dom.spec.whatwg.org/#concept-element-attributes-remove-by-namespace>
+        // Step 1. Let attr be the result of getting an attribute given namespace, localName, and
+        // element.
+        let no_gc = cx.no_gc();
+        let namespace = domname::namespace_str(&namespace, no_gc);
+        let index = self.attribute_index_str(namespace, local_name.as_str(no_gc));
+        // Step 2. If attr is non-null, then remove attr.
+        if let Some(index) = index {
+            self.remove_attribute_at(cx, index);
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-removeattributenode>
@@ -3608,19 +3698,22 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-hasattribute>
-    fn HasAttribute(&self, name: DOMString) -> bool {
-        self.with_attribute_by_name(&self.parsed_name(name), |_| ())
+    fn HasAttribute(&self, cx: &mut JSContext, name: BorrowedDOMString<'_>) -> bool {
+        self.attribute_index_by_name_str(name.as_str(cx.no_gc()))
             .is_some()
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-hasattributens>
-    fn HasAttributeNS(&self, namespace: Option<DOMString>, local_name: DOMString) -> bool {
-        self.with_attribute(
-            &namespace_from_domstring(namespace),
-            &LocalName::from(local_name),
-            |_| (),
-        )
-        .is_some()
+    fn HasAttributeNS(
+        &self,
+        cx: &mut JSContext,
+        namespace: Option<BorrowedDOMString<'_>>,
+        local_name: BorrowedDOMString<'_>,
+    ) -> bool {
+        let no_gc = cx.no_gc();
+        let namespace = domname::namespace_str(&namespace, no_gc);
+        self.attribute_index_str(namespace, local_name.as_str(no_gc))
+            .is_some()
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-getelementsbytagname>

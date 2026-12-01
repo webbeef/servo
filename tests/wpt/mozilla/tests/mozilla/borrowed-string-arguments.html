@@ -113,6 +113,16 @@ function assertAttributeNS(namespace, localName, value, description) {
                 `hasAttributeNS() with ${description}`);
 }
 
+// Check that each call converts its argument like other DOM methods do: symbols throw a TypeError,
+// and the exceptions of toString() are propagated.
+function assertConversionErrors(calls) {
+  for (const call of calls) {
+    assert_throws_js(TypeError, () => call(Symbol("data-item")), `${call} with a symbol`);
+    assert_throws_js(RangeError, () => call({ toString() { throw new RangeError("toString"); } }),
+                     `${call} with an object whose toString() throws`);
+  }
+}
+
 test(() => {
   for (const [value, name] of Object.entries(names)) {
     assertAttribute(name, value, `a name of type ${value}`);
@@ -148,7 +158,7 @@ test(() => {
 
 test(() => {
   assertAttribute({ toString() { return "data-item"; } }, "ascii", "an object");
-  for (const call of [
+  assertConversionErrors([
     name => element.getAttribute(name),
     name => element.hasAttribute(name),
     name => element.getAttributeNS(null, name),
@@ -160,11 +170,7 @@ test(() => {
     name => element.setAttributeNS(name, "ns:local", ""),
     name => element.removeAttributeNS(null, name),
     name => element.removeAttributeNS(name, "local"),
-  ]) {
-    assert_throws_js(TypeError, () => call(Symbol("data-item")), `${call} with a symbol`);
-    assert_throws_js(RangeError, () => call({ toString() { throw new RangeError("toString"); } }),
-                     `${call} with an object whose toString() throws`);
-  }
+  ]);
 }, "Attribute methods convert objects and symbols like other DOM methods");
 
 test(() => {
@@ -272,4 +278,64 @@ test(() => {
     { toString() { nameConverted = true; return "local"; } }));
   assert_false(nameConverted, "the name isn't converted after the namespace throws");
 }, "setAttributeNS() and removeAttributeNS() convert their arguments like other DOM methods");
+
+// getElementById(), getElementsByTagName() and getElementsByClassName() also borrow their
+// arguments. There's an element for each name in the document, and another in a shadow tree.
+const lookupRoot = document.createElement("div");
+const shadowRoot = document.createElement("div").attachShadow({ mode: "open" });
+document.body.append(lookupRoot, shadowRoot.host);
+const lookupElements = {};
+const shadowElements = {};
+for (const [type, name] of Object.entries(names)) {
+  for (const [parent, elements] of [[lookupRoot, lookupElements], [shadowRoot, shadowElements]]) {
+    const child = document.createElement(name);
+    child.id = name;
+    child.className = "lookup " + name;
+    parent.append(child);
+    elements[type] = child;
+  }
+}
+
+test(() => {
+  for (const [type, name] of Object.entries(names)) {
+    const child = lookupElements[type];
+    assert_equals(document.getElementById(name), child, `Document.getElementById() with ${type}`);
+    assert_equals(shadowRoot.getElementById(name), shadowElements[type],
+                  `ShadowRoot.getElementById() with ${type}`);
+    assert_array_equals(document.getElementsByTagName(name), [child],
+                        `Document.getElementsByTagName() with ${type}`);
+    assert_array_equals(lookupRoot.getElementsByTagName(name), [child],
+                        `Element.getElementsByTagName() with ${type}`);
+    assert_array_equals(document.getElementsByClassName(name + "\tlookup"), [child],
+                        `Document.getElementsByClassName() with ${type}`);
+    assert_array_equals(lookupRoot.getElementsByClassName(name + "\tlookup"), [child],
+                        `Element.getElementsByClassName() with ${type}`);
+  }
+  assert_equals(document.getElementById("data-missing"), null, "a missing id");
+
+  // Unlike ids, tag names are lowercased for HTML elements, but only their ASCII letters.
+  assert_equals(document.getElementById("DATA-ITEM"), null, "an uppercase id");
+  assert_array_equals(document.getElementsByTagName("DATA-ITEM"), [lookupElements.ascii],
+                      "an uppercase tag name");
+  assert_array_equals(document.getElementsByTagName("DATA-É"), [],
+                      "a non-ASCII uppercase tag name");
+}, "Lookups by id, tag name and class name with each encoding");
+
+test(() => {
+  const object = { toString() { return names.ascii; } };
+  assert_equals(document.getElementById(object), lookupElements.ascii,
+                "getElementById() with an object");
+  assert_array_equals(lookupRoot.getElementsByTagName(object), [lookupElements.ascii],
+                      "getElementsByTagName() with an object");
+  assert_array_equals(lookupRoot.getElementsByClassName(object), [lookupElements.ascii],
+                      "getElementsByClassName() with an object");
+  assertConversionErrors([
+    name => document.getElementById(name),
+    name => shadowRoot.getElementById(name),
+    name => document.getElementsByTagName(name),
+    name => lookupRoot.getElementsByTagName(name),
+    name => document.getElementsByClassName(name),
+    name => lookupRoot.getElementsByClassName(name),
+  ]);
+}, "Lookups by id, tag name and class name convert their arguments like other DOM methods");
 </script>

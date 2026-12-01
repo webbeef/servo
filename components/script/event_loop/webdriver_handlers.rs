@@ -882,7 +882,7 @@ pub(crate) fn handle_find_elements_tag_name(
     match retrieve_document_and_check_root_existence(documents, pipeline) {
         Ok(document) => reply
             .send(Ok(document
-                .GetElementsByTagName(cx, DOMString::from(selector))
+                .GetElementsByTagName(cx, BorrowedDOMString::from(selector.as_str()))
                 .elements_iter(cx.no_gc())
                 .map(|x| x.upcast::<Node>().unique_id(pipeline))
                 .collect::<Vec<String>>()))
@@ -1028,7 +1028,7 @@ pub(crate) fn handle_find_element_elements_tag_name(
         .send(
             get_known_element(documents, pipeline, element_id).map(|element| {
                 element
-                    .GetElementsByTagName(cx, DOMString::from(selector))
+                    .GetElementsByTagName(cx, BorrowedDOMString::from(selector.as_str()))
                     .elements_iter(cx.no_gc())
                     .map(|x| x.upcast::<Node>().unique_id(pipeline))
                     .collect::<Vec<String>>()

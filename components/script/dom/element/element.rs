@@ -62,7 +62,7 @@ use style::properties::{
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::selector_parser::{RestyleDamage, SelectorImpl, SelectorParser, Snapshot};
 use style::shared_lock::Locked;
-use style::str::string_as_ascii_lowercase;
+use style::str::{split_html_space_chars, string_as_ascii_lowercase};
 use style::stylesheets::layer_rule::LayerOrder;
 use style::stylesheets::{CssRuleType, UrlExtraData};
 use style::values::computed::{Overflow, UserSelect};
@@ -3720,10 +3720,11 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn GetElementsByTagName(
         &self,
         cx: &mut JSContext,
-        localname: DOMString,
+        localname: BorrowedDOMString<'_>,
     ) -> DomRoot<HTMLCollection> {
+        let localname = LocalName::from(localname.as_str(cx.no_gc()));
         let window = self.owner_window();
-        HTMLCollection::by_qualified_name(cx, &window, self.upcast(), LocalName::from(localname))
+        HTMLCollection::by_qualified_name(cx, &window, self.upcast(), localname)
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-getelementsbytagnamens>
@@ -3741,10 +3742,13 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn GetElementsByClassName(
         &self,
         cx: &mut JSContext,
-        classes: DOMString,
+        classes: BorrowedDOMString<'_>,
     ) -> DomRoot<HTMLCollection> {
+        let class_atoms = split_html_space_chars(classes.as_str(cx.no_gc()))
+            .map(Atom::from)
+            .collect();
         let window = self.owner_window();
-        HTMLCollection::by_class_name(cx, &window, self.upcast(), classes)
+        HTMLCollection::by_atomic_class_name(cx, &window, self.upcast(), class_atoms)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>

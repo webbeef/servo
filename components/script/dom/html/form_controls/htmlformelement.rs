@@ -49,7 +49,7 @@ use crate::dom::bindings::inheritance::{Castable, ElementTypeId, HTMLElementType
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomOnceCell, DomRoot, MutNullableDom};
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString};
 use crate::dom::bindings::trace::{HashMapTracedValues, NoTrace};
 use crate::dom::blob::Blob;
 use crate::dom::customelementregistry::CallbackReaction;
@@ -1805,7 +1805,10 @@ pub(crate) trait FormControl: DomObject<ReflectorType = ()> + NodeTraits {
             // Step 4.1 If the first element in element's tree, in tree order, to have an ID that is identical
             // to element's form content attribute's value, is a form element, then associate the element
             // with that form element.
-            let form_id = elem.get_string_attribute(&local_name!("form"));
+            let form_id = elem
+                .get_attribute_string_value(&local_name!("form"))
+                .unwrap_or_default();
+            let form_id = BorrowedDOMString::from(form_id.as_str());
             let first_relevant_element = if let Some(shadow_root) = self.containing_shadow_root() {
                 shadow_root
                     .upcast::<DocumentFragment>()

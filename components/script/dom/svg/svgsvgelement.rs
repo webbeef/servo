@@ -20,6 +20,7 @@ use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::specified::LengthPercentage;
 use style_traits::ParsingMode;
+use stylo_atoms::Atom;
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
 
@@ -135,12 +136,12 @@ impl SVGSVGElement {
         root_node: &Node,
     ) {
         let href = use_element.get_string_attribute(&local_name!("href"));
-        let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
+        let Some(id) = href.str().strip_prefix("#").map(Atom::from) else {
             return;
         };
 
         let document = self.upcast::<Node>().owner_doc();
-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
+        let Some(referenced_element) = document.get_element_by_id(cx.no_gc(), &id) else {
             return;
         };
         let referenced_node = referenced_element.upcast::<Node>();

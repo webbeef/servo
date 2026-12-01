@@ -6135,9 +6135,9 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn GetElementsByTagName(
         &self,
         cx: &mut JSContext,
-        qualified_name: DOMString,
+        qualified_name: BorrowedDOMString<'_>,
     ) -> DomRoot<HTMLCollection> {
-        let qualified_name = LocalName::from(qualified_name);
+        let qualified_name = LocalName::from(qualified_name.as_str(cx.no_gc()));
         if let Some(entry) = self.tag_map.borrow_mut().get(&qualified_name) {
             return DomRoot::from_ref(entry);
         }
@@ -6178,9 +6178,9 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn GetElementsByClassName(
         &self,
         cx: &mut JSContext,
-        classes: DOMString,
+        classes: BorrowedDOMString<'_>,
     ) -> DomRoot<HTMLCollection> {
-        let class_atoms: Vec<Atom> = split_html_space_chars(&classes.str())
+        let class_atoms: Vec<Atom> = split_html_space_chars(classes.as_str(cx.no_gc()))
             .map(Atom::from)
             .collect();
         if let Some(collection) = self.classes_map.borrow().get(&class_atoms) {
@@ -6202,9 +6202,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn GetElementById(
         &self,
         cx: &js::context::JSContext,
-        id: DOMString,
+        id: BorrowedDOMString<'_>,
     ) -> Option<DomRoot<Element>> {
-        self.get_element_by_id(cx, &Atom::from(id))
+        let no_gc = cx.no_gc();
+        self.get_element_by_id(no_gc, &Atom::from(id.as_str(no_gc)))
     }
 
     /// <https://dom.spec.whatwg.org/#dom-document-createelement>

@@ -116,8 +116,13 @@ impl DocumentFragmentMethods<crate::DomTypeHolder> for DocumentFragment {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-nonelementparentnode-getelementbyid>
-    fn GetElementById(&self, cx: &JSContext, id: DOMString) -> Option<DomRoot<Element>> {
-        self.id_map.get(cx, self.upcast(), &Atom::from(id))
+    fn GetElementById(
+        &self,
+        cx: &JSContext,
+        id: BorrowedDOMString<'_>,
+    ) -> Option<DomRoot<Element>> {
+        let no_gc = cx.no_gc();
+        self.id_map.get(no_gc, self.upcast(), &Atom::from(id.as_str(no_gc)))
     }
 
     /// <https://dom.spec.whatwg.org/#dom-parentnode-firstelementchild>

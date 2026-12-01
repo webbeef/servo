@@ -11,7 +11,6 @@ use malloc_size_of::MallocSizeOf;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use style::str::split_html_space_chars;
 use stylo_atoms::Atom;
 
 use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollectionMethods;
@@ -312,18 +311,6 @@ impl HTMLCollection {
         }
         let filter = TagNameNSFilter { qname };
         HTMLCollection::create(cx, window, root, Box::new(filter))
-    }
-
-    pub(crate) fn by_class_name(
-        cx: &mut js::context::JSContext,
-        window: &Window,
-        root: &Node,
-        classes: DOMString,
-    ) -> DomRoot<HTMLCollection> {
-        let class_atoms = split_html_space_chars(&classes.str())
-            .map(Atom::from)
-            .collect();
-        HTMLCollection::by_atomic_class_name(cx, window, root, class_atoms)
     }
 
     pub(crate) fn by_atomic_class_name(

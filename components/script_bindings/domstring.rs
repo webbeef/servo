@@ -423,8 +423,9 @@ impl Default for DOMString {
 
 impl DOMString {
     /// Creates a new `DOMString`.
+    #[inline]
     pub fn new() -> DOMString {
-        TracedDOMString::default().root()
+        DOMString(DOMStringStorage::Unrooted(TracedDOMString::default()))
     }
 
     /// Converts a value to a string and put it into a [`DOMString`].
@@ -479,10 +480,14 @@ impl DOMString {
     }
 
     /// Creates a DOMString from a `&'static str` reference. More efficient than allocating the string.
+    #[inline]
     pub fn from_static(s: &'static str) -> DOMString {
-        TracedDOMString(RefCell::new(DOMStringType::RustStatic(s))).root()
+        DOMString(DOMStringStorage::Unrooted(TracedDOMString(RefCell::new(
+            DOMStringType::RustStatic(s),
+        ))))
     }
 
+    #[inline]
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     pub fn traced(self) -> TracedDOMString {
         match self.0 {
@@ -553,9 +558,10 @@ impl From<String> for TracedDOMString {
 }
 
 impl TracedDOMString {
+    #[inline]
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
-    pub fn root(self) -> DOMString {
-        if matches!(*self.0.borrow(), DOMStringType::JSString(..)) {
+    pub fn root(mut self) -> DOMString {
+        if matches!(self.0.get_mut(), DOMStringType::JSString(..)) {
             return DOMString(DOMStringStorage::Rooted(RootedTraceableBox::from_box(
                 Box::new(self),
             )));
@@ -1266,13 +1272,17 @@ impl std::cmp::Eq for TracedDOMString {}
 impl std::cmp::Eq for DOMString {}
 
 impl From<std::string::String> for DOMString {
+    #[inline]
     fn from(string: String) -> Self {
-        TracedDOMString(RefCell::new(DOMStringType::Rust(string))).root()
+        DOMString(DOMStringStorage::Unrooted(TracedDOMString(RefCell::new(
+            DOMStringType::Rust(string),
+        ))))
     }
 }
 
 /// If you have a static str use the provided `DOMString::from_static`.
 impl From<&str> for DOMString {
+    #[inline]
     fn from(string: &str) -> Self {
         String::from(string).into()
     }
@@ -1336,21 +1346,21 @@ impl From<web_atoms::Prefix> for TracedDOMString {
 
 #[cfg_attr(crown, expect(crown::unrooted_must_root))]
 impl From<TracedDOMString> for String {
+    #[inline]
     fn from(val: TracedDOMString) -> Self {
-        val.ensure_rust_string();
-        let inner = val.0.take();
-        match inner {
+        match val.0.into_inner() {
             DOMStringType::Rust(s) => s,
-            DOMStringType::JSString(_) => unreachable!(),
-            #[cfg(test)]
-            DOMStringType::Latin1Vec(items) => String::from_utf8(items).expect("Not valid latin1"),
             DOMStringType::RustStatic(s) => s.to_owned(),
             DOMStringType::Atom(s) => s.as_ref().to_owned(),
+            #[cfg(test)]
+            DOMStringType::Latin1Vec(items) => String::from_utf8(items).expect("Not valid latin1"),
+            mut other @ DOMStringType::JSString(_) => std::mem::take(other.ensure_rust_string()),
         }
     }
 }
 
 impl From<DOMString> for String {
+    #[inline]
     fn from(value: DOMString) -> Self {
         String::from(value.traced())
     }

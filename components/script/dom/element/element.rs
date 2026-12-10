@@ -189,7 +189,7 @@ use crate::dom::nodelist::NodeList;
 use crate::dom::range::Range;
 use crate::dom::raredata::ElementRareData;
 use crate::dom::sanitizer::Sanitizer;
-use crate::dom::servoparser::ServoParser;
+use crate::dom::servoparser::{ServoParser, fast_fragment};
 use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::text::Text;
@@ -2433,6 +2433,25 @@ impl Element {
         self.push_new_attribute(cx, qname.local, value, name, qname.ns, qname.prefix);
     }
 
+    /// Fast path for setting an already-parsed attribute from the HTML fragment fast path,
+    /// which guarantees no duplicate attributes, empty namespace, and no prefix.
+    pub(crate) fn set_parsed_attribute_from_parser(
+        &self,
+        cx: &mut JSContext,
+        local_name: LocalName,
+        value: AttrValue,
+    ) {
+        debug_assert!(
+            !self
+                .attrs
+                .borrow()
+                .iter()
+                .any(|a| *a.local_name() == local_name && *a.namespace() == ns!())
+        );
+        let name = local_name.clone();
+        self.push_new_attribute(cx, local_name, value, name, ns!(), None);
+    }
+
     pub(crate) fn set_attribute(&self, cx: &mut JSContext, name: &LocalName, value: AttrValue) {
         debug_assert_eq!(
             *name,
@@ -2934,14 +2953,35 @@ impl Element {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#fragment-parsing-algorithm-steps>
+    pub(crate) fn parse_fragment_to_nodes(
+        &self,
+        markup: DOMString,
+        cx: &mut JSContext,
+    ) -> Fallible<Vec<DomRoot<Node>>> {
+        // Steps 1-2.
+        // TODO(#11995): XML case.
+        // See https://github.com/w3c/DOM-Parsing/issues/61.
+        let context_document = if let Some(template) = self.downcast::<HTMLTemplateElement>() {
+            template.Content(cx).upcast::<Node>().owner_doc()
+        } else {
+            self.owner_document()
+        };
+        if let Some(nodes) =
+            fast_fragment::parse_html_fragment_fast(cx, self, &markup, &context_document)
+        {
+            return Ok(nodes);
+        }
+        let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
+        Ok(new_children.collect())
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#fragment-parsing-algorithm-steps>
     pub(crate) fn parse_fragment(
         &self,
         markup: DOMString,
         cx: &mut JSContext,
     ) -> Fallible<DomRoot<DocumentFragment>> {
-        // Steps 1-2.
-        // TODO(#11995): XML case.
-        let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
+        let new_nodes = self.parse_fragment_to_nodes(markup, cx)?;
         // Step 3.
         // See https://github.com/w3c/DOM-Parsing/issues/61.
         let context_document = {
@@ -2953,7 +2993,7 @@ impl Element {
         };
         let fragment = DocumentFragment::new(cx, &context_document);
         // Step 4.
-        for child in new_children {
+        for child in new_nodes {
             fragment.upcast::<Node>().AppendChild(cx, &child).unwrap();
         }
         // Step 5.
@@ -4140,10 +4180,11 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
         // Step 3: Let fragment be the result of invoking the fragment parsing algorithm steps
         // with context and compliantString.
-        let frag = self.parse_fragment(value, cx)?;
+        let new_nodes = self.parse_fragment_to_nodes(value, cx)?;
+        let new_node_refs: Vec<&Node> = new_nodes.iter().map(|n| &**n).collect();
 
         // Step 5: Replace all with fragment within context.
-        Node::replace_all(cx, Some(frag.upcast()), &target);
+        Node::replace_all_with_nodes(cx, &new_node_refs, &target);
         Ok(())
     }
 
